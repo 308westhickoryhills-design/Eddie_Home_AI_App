@@ -1,6 +1,6 @@
 const $=s=>document.querySelector(s), root=$('article'),notice=$('#notice')
-let page='Setup',state,c,inv
-const pages=['Overview','Setup','AI settings','Voice satellites','Permissions','Phrases','Energy','Usage','Diagnostics']
+let page='Setup',state,c,inv,selectedRoom=''
+const pages=['Overview','Setup','AI settings','Voice satellites','Permissions','Phrases','Room Manager','Energy','Usage','Diagnostics']
 const steps=['Welcome','Connect Gemini','Choose a model','Connect Assist','Voice satellites','Permissions','Test Eddie']
 function el(parent,tag,text,cls){
  const n=document.createElement(tag); if(text!=null)n.textContent=text
@@ -128,6 +128,83 @@ function phrases(){
  }
  search.oninput=draw;draw()
 }
+const roomDefaults={enabled:false,satellite:'',pause:false,pause_players:[],presence:[],noise:'',noise_threshold:-45,quiet_minutes:10,mode:'monitor',shutdown:[],quiet_start:'22:00',quiet_end:'07:00',snooze_until:0}
+function roomManager(){
+ const p=card('Room Manager','Set up one room at a time. Devices must already be exposed to Assist and approved in Permissions. New rooms start disabled and in monitor-only mode; saving does not grant additional access. Only a Home Assistant administrator can change these settings.')
+ const rooms=c.rooms||{},allSats=entries(inv.sats),items=entries(inv.entities)
+ const found={}
+ for(const [id,i] of [...allSats,...items])if(i.area_id)found[i.area_id]=i.area||i.area_id
+ for(const id of Object.keys(rooms))if(!found[id])found[id]=id+' (not currently reported)'
+ const area=field(p,'Choose a room','',[]);area.add(new Option('Select a room',''))
+ for(const [id,label] of entries(found).sort((a,b)=>a[1].localeCompare(b[1])))area.add(new Option(label,id))
+ if(!found[selectedRoom])selectedRoom=''
+ area.value=selectedRoom
+ area.onchange=()=>{selectedRoom=area.value;render()}
+ if(!state.online||!inv.room_support)el(p,'p','Room setup is unavailable until the current Eddie companion integration has connected. Existing rooms can still be disabled or removed.')
+ if(!selectedRoom)return
+ const id=selectedRoom,saved=rooms[id],r={...roomDefaults,...saved},online=state.online&&inv.room_support===true
+ const availableSats=allSats.filter(([,i])=>i.area_id===id)
+ const status=inv.room_status?.[id]?.status
+ el(p,'p',online?(status||'No room status reported yet.'):'Status unavailable while Assist is disconnected.')
+ if(saved){
+  button(p,'Disable room now',()=>refresh('room_disable',{area:id})).disabled=!r.enabled
+  button(p,'Snooze vacancy for 60 minutes',()=>refresh('room_snooze',{area:id,minutes:60}))
+  button(p,'Clear snooze',()=>refresh('room_snooze',{area:id,minutes:0})).disabled=!(r.snooze_until*1000>Date.now())
+  if(r.snooze_until*1000>Date.now())el(p,'p','Vacancy snoozed until '+new Date(r.snooze_until*1000).toLocaleString())
+  button(p,'Remove room settings',()=>{if(confirm('Remove this room profile? Other rooms will not change.'))return refresh('room_remove',{area:id})})
+ }
+ if(!online)return
+ const setup=card('1. Voice satellite','Choose the voice assistant in this area. Only actions from the selected room satellite will trigger voice priority.')
+ const enabled=field(setup,'Enable room manager ',r.enabled,'checkbox')
+ const sat=field(setup,'Voice satellite','',[]);sat.add(new Option('Select a satellite',''))
+ for(const [key,i] of availableSats)sat.add(new Option(i.name,key))
+ if(r.satellite&&!availableSats.some(([key])=>key===r.satellite))sat.add(new Option('Previously selected satellite (unavailable)',r.satellite))
+ sat.value=r.satellite
+ const voice=card('2. Media pausing','Pause only selected players while the room assistant is listening. Already-paused or stopped players are left alone. Choose players in this room that support both pause and resume.')
+ const pause=field(voice,'Enable voice-priority pausing ',r.pause,'checkbox')
+ const pauseList=el(voice,'div')
+ const detect=card('3. Presence and quiet detection','Select sensors that report on when occupied and off when absent. Bed sensors are valuable in bedrooms. Ambient noise is supporting evidence only, never proof that a room is empty.')
+ const presence=el(detect,'div')
+ const noise=field(detect,'Optional noise sensor','',[]);noise.add(new Option('None',''))
+ const same=items.filter(([,i])=>i.area_id===id&&i.exposed)
+ const read=same.filter(([k])=>c.access[k]==='read')
+ for(const [key,i] of read.filter(([,i])=>i.id.startsWith('sensor.')&&/^dbfs$/i.test(i.unit||'')))noise.add(new Option(i.name+' ('+i.unit+')',key))
+ if(r.noise&&!Array.from(noise.options).some(o=>o.value===r.noise))noise.add(new Option('Previously selected sensor (no longer approved)',r.noise))
+ noise.value=r.noise
+ const threshold=field(detect,'Quiet noise threshold (dBFS: -120 to 0)',r.noise_threshold,'number');threshold.min=-120;threshold.max=0;threshold.step=1
+ const minutes=field(detect,'Minutes without occupancy before check-in',r.quiet_minutes,'number');minutes.min=1;minutes.max=120;minutes.step=1
+ const start=field(detect,'Quiet hours start',r.quiet_start,'time'),end=field(detect,'Quiet hours end',r.quiet_end,'time')
+ el(detect,'small','During quiet hours, the room will not prompt or turn off devices. Identical start/end times disable quiet hours.')
+ const shut=card('4. Vacancy behavior','Choose what may be turned off and how. Monitor only shows what would happen. Ask first requires an affirmative reply. Automatic off requires independently verified absence and a continuous occupancy/presence sensor (such as mmWave); motion alone is not enough. Silence alone or no answer does not authorize shutdown.')
+ const mode=field(shut,'Vacancy mode','',[])
+ for(const [k,label] of [['monitor','Monitor only'],['ask','Ask before turning off'],['auto','Auto-off after verified vacancy']])mode.add(new Option(label,k))
+ mode.value=r.mode
+ const shutdownList=el(shut,'div')
+ const selected={pause:new Set(r.pause_players),presence:new Set(r.presence),shutdown:new Set(r.shutdown)}
+ const safe=i=>i.control===true&&i.group!==true&&i.platform!=='group'&&!/pump|garage|gate|inverter|alarm|lock|heater|furnace|boiler|motor|valve|door|relay|charger|outlet|breaker|siren/i.test(i.id+' '+i.name)
+ function list(p,heading,key,candidates){
+  p.replaceChildren();el(p,'h3',heading)
+  if(!candidates.length)el(p,'p','No eligible devices. Check their room, capabilities and Permissions.')
+  for(const [k,i] of candidates){
+   const f=field(p,i.name+' ('+i.id+') ',selected[key].has(k),'checkbox')
+   f.onchange=()=>f.checked?selected[key].add(k):selected[key].delete(k)
+  }
+  for(const k of selected[key])if(!candidates.some(([x])=>x===k)){
+   const f=field(p,(inv.entities?.[k]?.name||'Previously selected device')+' — no longer eligible (uncheck to remove) ',true,'checkbox')
+   f.onchange=()=>{if(!f.checked){selected[key].delete(k);f.parentElement.remove()}}
+  }
+ }
+ function choices(){
+  const satelliteDevices=new Set(allSats.map(([,i])=>i.device))
+  const controls=same.filter(([k,i])=>c.access[k]==='control'&&safe(i))
+  const media=controls.filter(([,i])=>i.id.startsWith('media_player.')&&i.group===false&&i.device&&!satelliteDevices.has(i.device))
+  list(pauseList,'Media players','pause',media.filter(([,i])=>Number.isInteger(i.features)&&(i.features&16385)===16385))
+  list(shutdownList,'Shutdown devices','shutdown',[...controls.filter(([,i])=>i.id.startsWith('light.')),...media.filter(([,i])=>Number.isInteger(i.features)&&(i.features&256)===256)])
+ }
+ list(presence,'Presence sensors','presence',read.filter(([,i])=>i.id.startsWith('binary_sensor.')&&['','occupancy','motion','presence'].includes(i.kind||'')))
+ sat.onchange=choices;choices()
+ button(shut,'Save room settings',()=>refresh('room_save',{area:id,profile:{enabled:enabled.checked,satellite:sat.value,pause:pause.checked,pause_players:[...selected.pause],presence:[...selected.presence],noise:noise.value,noise_threshold:+threshold.value,quiet_minutes:+minutes.value,mode:mode.value,shutdown:[...selected.shutdown],quiet_start:start.value,quiet_end:end.value,snooze_until:r.snooze_until}}),true)
+}
 function energy(){
  const p=card('Read-only sources','Select approved read-only sensors. Values reflect the last synchronization. Verify units and device names before interpreting readings.')
  const items=entries(inv.entities).filter(([k,i])=>c.access[k]==='read'&&/^(sensor|climate|binary_sensor)\./.test(i.id))
@@ -162,7 +239,7 @@ function render(){
  $('#health').textContent=state.online?'Assist connected':'App online · Assist pending'
  const nav=$('nav');nav.replaceChildren();for(const p of pages)button(nav,p,()=>go(p),p===page)
  root.replaceChildren();el(root,'h1',page)
- if(!state.online&&['Voice satellites','Permissions','Energy'].includes(page))el(root,'p','Assist disconnected. Inventory may be stale. Check Diagnostics.')
+ if(!state.online&&['Voice satellites','Permissions','Room Manager','Energy'].includes(page))el(root,'p','Assist disconnected. Inventory may be stale. Check Diagnostics.')
  if(page==='Setup'){
  const i=c.step;el(root,'small','STEP '+(i+1)+' OF 7 · '+steps[i]);el(root,'progress').value=(i+1)/7
  const welcome=()=>card('Welcome home','The app and settings database are responding. Connect paid Gemini, then pair Assist. You can return to any step. Nothing is assigned by default.')
@@ -170,7 +247,7 @@ function render(){
  if(i===6)el(root,'small',c.model?'Saved model · '+c.model+' · '+(state.online?'Assist connected':'Assist pending'):'Save a model before testing.')
  if(i)button(root,'Back',()=>refresh('step',{value:i-1}))
  button(root,i===6?'Open dashboard':'Continue',()=>i===6?go('Overview'):refresh('step',{value:i+1}),true)
- }else ({Overview:overview,'AI settings':()=>{connect();settings();test()},'Voice satellites':satellites,Permissions:permissions,Phrases:phrases,Energy:energy,Usage:()=>{overview();settings()},Diagnostics:diagnostics})[page]()
+ }else ({Overview:overview,'AI settings':()=>{connect();settings();test()},'Voice satellites':satellites,Permissions:permissions,Phrases:phrases,'Room Manager':roomManager,Energy:energy,Usage:()=>{overview();settings()},Diagnostics:diagnostics})[page]()
  button(root,'Refresh',()=>refresh())
 }
 refresh().catch(e=>notice.textContent=e.message)

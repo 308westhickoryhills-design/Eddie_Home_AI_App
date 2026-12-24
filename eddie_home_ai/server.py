@@ -8,6 +8,7 @@ from aiohttp import web
 
 from .engine import DEFAULT, PERSONA, TASKS, Engine, Failure, Gemini, Store
 from .phrases import ACTIONS, DEFAULT_PHRASES, normalize, valid_custom
+from .rooms import safe_status, text_id, validate_profile
 
 CLIENT = web.RequestKey("client", str)
 METRICS = (
@@ -188,6 +189,34 @@ def create(s, provider=None):
                 )
                 access[key] = mode
             s.save(access=access)
+        elif op == "room_save":
+            require(
+                last
+                and time.monotonic() - last < 70
+                and inventory.get("room_support") is True
+            )
+            area = d.get("area")
+            rooms = s.get("rooms", {})
+            require(text_id(area) and (area in rooms or len(rooms) < 100))
+            rooms[area] = validate_profile(
+                area, d.get("profile"), inventory, s.get("access", {})
+            )
+            s.save(rooms=rooms)
+        elif op in ("room_disable", "room_remove", "room_snooze"):
+            area = d.get("area")
+            rooms = s.get("rooms", {})
+            require(text_id(area) and area in rooms)
+            if op == "room_remove":
+                del rooms[area]
+            elif op == "room_disable":
+                rooms[area]["enabled"] = False
+            else:
+                minutes = d.get("minutes")
+                require(type(minutes) is int and 0 <= minutes <= 1440)
+                rooms[area]["snooze_until"] = (
+                    time.time() + minutes * 60 if minutes else 0
+                )
+            s.save(rooms=rooms)
         elif op == "phrase_add":
             phrase = normalize(d.get("phrase"))
             action = d.get("action")
@@ -260,6 +289,7 @@ def create(s, provider=None):
             previous={},
             pipeline=[],
             phrases=DEFAULT_PHRASES,
+            rooms={},
         )
         config = {k: s.get(k, v) for k, v in defaults.items()}
         return web.json_response(
@@ -274,7 +304,7 @@ def create(s, provider=None):
                 phrase_actions=[
                     {"id": key, "label": values[2]} for key, values in ACTIONS.items()
                 ],
-                version="0.1.1",
+                version="0.1.2",
             )
         )
 
@@ -288,7 +318,10 @@ def create(s, provider=None):
                 raise web.HTTPForbidden()
             changes = {}
             if op == "sync":
-                inventory = d
+                inventory = dict(d)
+                inventory["room_status"] = safe_status(
+                    d.get("room_status"), s.get("rooms", {})
+                )
                 last = time.monotonic()
                 changes = enrollment(s, d["sats"])
             return web.json_response(
@@ -299,6 +332,7 @@ def create(s, provider=None):
                     mapping=s.get("mapping", {}),
                     capacity=s.get("capacity", 0),
                     phrases=s.get("phrases", DEFAULT_PHRASES),
+                    rooms=s.get("rooms", {}),
                 )
             )
         if op not in TASKS or (client == "ha" and op != "conversation"):

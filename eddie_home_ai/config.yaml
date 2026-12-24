@@ -1,5 +1,5 @@
 name: Eddie Home AI
-version: "0.1.1"
+version: "0.1.2"
 slug: eddie_home_ai
 description: Paid Gemini conversation and local Assist permissions
 arch: [amd64]
