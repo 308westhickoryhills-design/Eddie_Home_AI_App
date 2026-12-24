@@ -7,6 +7,7 @@ from pathlib import Path
 from aiohttp import web
 
 from .engine import DEFAULT, PERSONA, TASKS, Engine, Failure, Gemini, Store
+from .phrases import ACTIONS, DEFAULT_PHRASES, normalize, valid_custom
 
 CLIENT = web.RequestKey("client", str)
 METRICS = (
@@ -187,6 +188,31 @@ def create(s, provider=None):
                 )
                 access[key] = mode
             s.save(access=access)
+        elif op == "phrase_add":
+            phrase = normalize(d.get("phrase"))
+            action = d.get("action")
+            phrases = s.get("phrases", DEFAULT_PHRASES).copy()
+            if not isinstance(action, str) or not valid_custom(phrase, action):
+                raise Failure(
+                    "Choose a new exact phrase (at least two words), not an existing command, and a listed action."
+                )
+            if phrase in phrases:
+                raise Failure(
+                    "That phrase already exists. Remove it before redefining it."
+                )
+            require(len(phrases) < 500)
+            phrases[phrase] = action
+            s.save(phrases=phrases)
+        elif op == "phrase_remove":
+            phrase = normalize(d.get("phrase"))
+            phrases = s.get("phrases", DEFAULT_PHRASES).copy()
+            require(phrase in phrases)
+            del phrases[phrase]
+            s.save(phrases=phrases)
+        elif op == "phrase_defaults":
+            phrases = s.get("phrases", DEFAULT_PHRASES).copy()
+            require(len(phrases.keys() | DEFAULT_PHRASES.keys()) <= 500)
+            s.save(phrases={**DEFAULT_PHRASES, **phrases})
         elif op == "voice":
             policy = s.get("policy", {})
             for k, v in d["items"].items():
@@ -233,6 +259,7 @@ def create(s, provider=None):
             capacity=0,
             previous={},
             pipeline=[],
+            phrases=DEFAULT_PHRASES,
         )
         config = {k: s.get(k, v) for k, v in defaults.items()}
         return web.json_response(
@@ -243,7 +270,11 @@ def create(s, provider=None):
                 stats=s.stats(),
                 recent=recent,
                 default=DEFAULT,
-                version="0.1.0",
+                default_persona=PERSONA,
+                phrase_actions=[
+                    {"id": key, "label": values[2]} for key, values in ACTIONS.items()
+                ],
+                version="0.1.1",
             )
         )
 
@@ -267,6 +298,7 @@ def create(s, provider=None):
                     pipeline=s.get("pipeline", []),
                     mapping=s.get("mapping", {}),
                     capacity=s.get("capacity", 0),
+                    phrases=s.get("phrases", DEFAULT_PHRASES),
                 )
             )
         if op not in TASKS or (client == "ha" and op != "conversation"):

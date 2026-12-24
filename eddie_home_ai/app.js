@@ -1,6 +1,6 @@
 const $=s=>document.querySelector(s), root=$('article'),notice=$('#notice')
 let page='Setup',state,c,inv
-const pages=['Overview','Setup','AI settings','Voice satellites','Permissions','Energy','Usage','Diagnostics']
+const pages=['Overview','Setup','AI settings','Voice satellites','Permissions','Phrases','Energy','Usage','Diagnostics']
 const steps=['Welcome','Connect Gemini','Choose a model','Connect Assist','Voice satellites','Permissions','Test Eddie']
 function el(parent,tag,text,cls){
  const n=document.createElement(tag); if(text!=null)n.textContent=text
@@ -62,6 +62,7 @@ function settings(){
  model.onchange=()=>{const limits=c.models[model.value];detail.textContent=limits?'Provider limits · '+(limits[0]||'unknown')+' input / '+(limits[1]||'unknown')+' output tokens':''};model.onchange()
  const level=field(p,'Thinking',c.level,['minimal','medium','high'])
  const persona=field(p,'Personality',c.persona,'textarea')
+ button(p,'Use updated default personality',()=>{persona.value=state.default_persona;notice.textContent='Review the prompt, then Save settings.'})
  const limit=field(p,'Response token limit',c.limit,'number')
  const budget=field(p,'Monthly limit · whole USD',c.budget,'number'),daily=field(p,'Daily request limit',c.daily,'number')
  button(p,'Save settings',()=>refresh('save',{model:model.value,level:level.value,persona:persona.value,limit:+limit.value,budget:+budget.value,daily:+daily.value}),true)
@@ -106,6 +107,27 @@ function permissions(){
  q.oninput=area.onchange=domain.onchange=draw;draw()
  button(p,'Save permissions',()=>refresh('permissions',{items:changes}),true)
 }
+function phrases(){
+ const p=card('Phrase Manager','Exact spoken shortcuts, no AI calls or restart after saving. Select a predefined action; devices still need Home Assistant exposure and Eddie permission. Shortcuts never override unrelated built-in commands.')
+ if(!inv.phrase_support)el(p,'p','Update the companion integration to 0.1.5 or newer and wait for Assist synchronization before testing shortcuts.')
+ const actions=state.phrase_actions||[], labels=Object.fromEntries(actions.map(a=>[a.id,a.label]))
+ const phrase=field(p,'Spoken phrase');phrase.placeholder='e.g. cut the tunes'
+ const action=field(p,'Local action','',[]);action.add(new Option('Choose an action',''))
+ for(const a of actions)action.add(new Option(a.label,a.id))
+ button(p,'Add phrase',()=>refresh('phrase_add',{phrase:phrase.value,action:action.value}),true)
+ button(p,'Restore missing default phrases',()=>refresh('phrase_defaults'))
+ const all=Object.entries(c.phrases||{}).sort((a,b)=>a[0].localeCompare(b[0]))
+ const list=card('Saved phrases','Remove a shortcut to customize the list. The ordinary built-in commands still work.')
+ const search=field(list,'Filter phrases'),count=el(list,'p'),rows=el(list,'div')
+ function draw(){
+  rows.replaceChildren()
+  const q=search.value.toLowerCase().trim()
+  const visible=all.filter(([k,v])=>(k+' '+(labels[v]||v)).toLowerCase().includes(q))
+  count.textContent=visible.length+' of '+all.length+' phrases'
+  for(const [k,v] of visible){const row=el(rows,'div',null,'row');el(row,'b',k);el(row,'p',labels[v]||v);button(row,'Remove '+k,()=>refresh('phrase_remove',{phrase:k}))}
+ }
+ search.oninput=draw;draw()
+}
 function energy(){
  const p=card('Read-only sources','Select approved read-only sensors. Values reflect the last synchronization. Verify units and device names before interpreting readings.')
  const items=entries(inv.entities).filter(([k,i])=>c.access[k]==='read'&&/^(sensor|climate|binary_sensor)\./.test(i.id))
@@ -148,7 +170,7 @@ function render(){
  if(i===6)el(root,'small',c.model?'Saved model · '+c.model+' · '+(state.online?'Assist connected':'Assist pending'):'Save a model before testing.')
  if(i)button(root,'Back',()=>refresh('step',{value:i-1}))
  button(root,i===6?'Open dashboard':'Continue',()=>i===6?go('Overview'):refresh('step',{value:i+1}),true)
- }else ({Overview:overview,'AI settings':()=>{connect();settings();test()},'Voice satellites':satellites,Permissions:permissions,Energy:energy,Usage:()=>{overview();settings()},Diagnostics:diagnostics})[page]()
+ }else ({Overview:overview,'AI settings':()=>{connect();settings();test()},'Voice satellites':satellites,Permissions:permissions,Phrases:phrases,Energy:energy,Usage:()=>{overview();settings()},Diagnostics:diagnostics})[page]()
  button(root,'Refresh',()=>refresh())
 }
 refresh().catch(e=>notice.textContent=e.message)
